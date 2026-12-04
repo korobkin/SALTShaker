@@ -2222,14 +2222,15 @@ class SALTResids:
     def _setup_tt_surfaces(self):
         """Set up TT-specific attributes for surface evaluation.
 
-        Called during __init__ when surface_type='tt'. Computes the
-        phase/wavelength knot centers that the TT cores are defined on,
-        and stores the core shapes for each component.
+        Called during __init__ when surface_type='tt'. Stores the core shapes
+        for each component and the mass knots.
 
         Key design: pcderivsparse is still computed over the B-spline basis
         (n_bspline_coeffs columns). In modelflux(), TT cores are expanded
         to full B-spline coefficient vectors before multiplying by pcderivsparse.
-        JAX autodiff handles the gradient through the expansion.
+        JAX autodiff handles the gradient through the expansion. The product
+        core_phase @ core_wave is a matrix of B-spline coefficients, not of
+        surface values, so SALTModel evaluates it with bisplev as well.
         """
         from saltshaker.training.tt_surfaces import make_mass_knots
 
@@ -2239,14 +2240,6 @@ class SALTResids:
 
         # The number of B-spline coefficients per component (used by pcderivsparse)
         self.n_bspline_coeffs = n_phase * n_wave
-
-        # Centers of B-spline knot intervals — the grid the TT cores live on
-        self.tt_phase_centers = 0.5 * (self.phaseknotloc[:n_phase] +
-                                        self.phaseknotloc[self.bsorder + 1:
-                                                           self.bsorder + 1 + n_phase])
-        self.tt_wave_centers = 0.5 * (self.waveknotloc[:n_wave] +
-                                       self.waveknotloc[self.bsorder + 1:
-                                                         self.bsorder + 1 + n_wave])
 
         # Mass knots (if mass dimension is enabled)
         tt_mass_bins = getattr(self, 'tt_mass_bins', 0)
@@ -2272,22 +2265,27 @@ class SALTResids:
             self.tt_core_sizes.append(sizes)
 
     def SALTModel(self, x, evaluatePhase=None, evaluateWave=None):
-        """Returns flux surfaces of SALT model"""
+        """Returns flux surfaces of SALT model
+
+        For TT surfaces, the cores are expanded to B-spline coefficients, as in
+        training, and evaluated like a B-spline surface. With a TT mass axis, the
+        surface is the one at host log-mass 10, the value training gives SNe
+        without a mass.
+        """
         components = []
         for i in range(self.n_components + self.host_component):
             comppars = x[self.icomponents[i]]
 
             if getattr(self, 'surface_type', 'bspline') == 'tt':
-                from saltshaker.training.tt_surfaces import tt_surface_on_grid, params_to_tt_cores
+                from saltshaker.training.tt_surfaces import params_to_tt_cores, _interp_mass_core
                 core_phase, core_wave, core_mass = params_to_tt_cores(
-                    comppars, self.tt_core_sizes[i])
-                surface = tt_surface_on_grid(
-                    core_phase, core_wave,
-                    self.tt_phase_centers, self.tt_wave_centers,
-                    self.phase if evaluatePhase is None else evaluatePhase,
-                    self.wave if evaluateWave is None else evaluateWave,
-                    bsorder=self.bsorder)
-            elif self.bsorder != 0:
+                    np.asarray(comppars), self.tt_core_sizes[i])
+                if core_mass is not None and self.tt_mass_knots is not None:
+                    core_phase = core_phase @ np.asarray(_interp_mass_core(
+                        core_mass, 10.0, jnp.asarray(self.tt_mass_knots)))
+                comppars = (core_phase @ core_wave).ravel()
+
+            if self.bsorder != 0:
                 surface = bisplev(
                     self.phase if evaluatePhase is None else evaluatePhase,
                     self.wave if evaluateWave is None else evaluateWave,

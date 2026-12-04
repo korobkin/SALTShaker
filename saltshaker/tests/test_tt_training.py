@@ -110,6 +110,48 @@ class TestTTTrainingPipeline(unittest.TestCase):
         # Check shape: should be (2, n_phase * n_wave)
         self.assertEqual(expanded.shape, (2, n_phase * n_wave))
 
+    def test_tt_saltmodel_matches_training_expansion(self):
+        """SALTModel's TT surfaces are the B-spline surfaces of the coefficients training uses."""
+        from types import SimpleNamespace
+        from scipy.interpolate import bisplev as scipy_bisplev
+        from saltshaker.training.saltresids import SALTResids
+        from saltshaker.training.tt_surfaces import (
+            init_mass_core, tt_cores_to_params, make_mass_knots)
+        from saltshaker.training.datamodels import _expand_tt_components_impl
+
+        order, rank, n_mass = 3, 3, 5
+        # Clamped knot vectors, like the ones training builds
+        phaseknots = np.concatenate([[-20] * 4, np.linspace(-20, 50, 9)[1:-1], [50] * 4])
+        waveknots = np.concatenate([[2000] * 4, np.linspace(2000, 9000, 14)[1:-1], [9000] * 4])
+        n_phase, n_wave = phaseknots.size - order - 1, waveknots.size - order - 1
+        phase, wave = np.linspace(-20, 50, 71), np.linspace(2000, 9000, 141)
+        mass_knots = make_mass_knots(n_mass)
+        rng = np.random.RandomState(1)
+
+        for with_mass in (False, True):
+            params, sizes = [], []
+            for _ in range(2):
+                cm = init_mass_core(rank, n_mass) + 0.1 * rng.randn(rank, n_mass, rank) if with_mass else None
+                p, s = tt_cores_to_params(rng.randn(n_phase, rank), rng.randn(rank, n_wave), cm)
+                params.append(p)
+                sizes.append(s)
+            x = np.concatenate(params)
+            stub = SimpleNamespace(
+                surface_type='tt', n_components=2, host_component=False,
+                icomponents=np.arange(x.size).reshape(2, -1), tt_core_sizes=sizes,
+                tt_mass_knots=mass_knots if with_mass else None,
+                phaseknotloc=phaseknots, waveknotloc=waveknots, bsorder=order,
+                phase=phase, wave=wave)
+            surfaces = SALTResids.SALTModel(stub, x)
+
+            # Training's expansion; SNe without a host mass get log-mass 10
+            coeffs = np.asarray(_expand_tt_components_impl(
+                np.stack(params), sizes, 10.0, mass_knots if with_mass else None))
+            for surface, c in zip(surfaces, coeffs):
+                expected = scipy_bisplev(phase, wave, (phaseknots, waveknots, c, order, order))
+                np.testing.assert_allclose(surface, expected, rtol=0,
+                                           atol=1e-12 * np.abs(expected).max())
+
     def test_tt_modelflux_shapes(self):
         """TT modelflux should produce output compatible with pcderivsparse."""
         from jax import numpy as jnp

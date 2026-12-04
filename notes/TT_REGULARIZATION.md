@@ -1,6 +1,6 @@
 # Regularization for TT surfaces: design and implementation plan
 
-Date: 2026-12-03. Branch: `fix/laptop_oom`. Status: proposal, nothing implemented yet.
+Date: 2026-12-03. Branch: `tt-regularization`. Status: step 0 (TT template output) done; regularization itself (steps 1–6) not started.
 
 Related: `BSPLINE_VS_TT.md` (B-spline vs TT ranks 5, 10, 15, all trained without regularization).
 
@@ -8,10 +8,12 @@ Related: `BSPLINE_VS_TT.md` (B-spline vs TT ranks 5, 10, 15, all trained without
 
 - TT surfaces are trained with no smoothness regularization. The cause is a single condition in `saltresids.py` that builds the regularization matrices empty under TT.
 - The existing B-spline regularization can be reused unchanged by applying it to the B-spline coefficients that TT already expands to. This takes about 30–50 lines in `saltresids.py`, plus tests.
-- **Fix the template output first (step 0).** For TT, the templates written to `salt3_template_*.dat` are not the trained model. This bug affects every TT comparison made so far, and it has to be fixed before the effect of regularization can be measured.
+- **Step 0, done: fix the template output first.** For TT, the templates written to `salt3_template_*.dat` were not the trained model. This bug affects every TT comparison made before the fix, and it had to be fixed before the effect of regularization can be measured.
 - The main work after the code is tuning the weights and validating with training runs, about 13 min each on the GPU.
 
-## Step 0 (prerequisite): TT templates are written from the wrong surface
+## Step 0 (prerequisite): TT templates are written from the wrong surface — DONE
+
+**Done on 2026-12-03** on branch `tt-regularization`; see "Fix" below for what changed. TT output directories written before the fix still contain the wrong templates. Their `salt3_parameters.dat` files are correct, so the templates can be rebuilt from them without retraining.
 
 ### What is wrong
 
@@ -44,21 +46,25 @@ Script: `tt_output_check.py` and `tt_trained_metrics.py` in the session scratchp
 
 The pre-maximum "bump" at −6 d and the inflated M0 maxima reported in `BSPLINE_VS_TT.md` therefore come from the output code, not from training. The trained TT M0 peaks where the B-spline M0 does.
 
-### Fix
+### Fix (done)
 
-In `SALTModel`, expand the cores to coefficients and evaluate them with the same `bisplev` call as the B-spline branch:
+`SALTModel` now expands the cores to coefficients, as training does, and evaluates them with the same `bisplev` call as the B-spline branch:
 
 ```python
-if self.surface_type == 'tt':
-    core_phase, core_wave, core_mass = params_to_tt_cores(comppars, self.tt_core_sizes[i])
-    coeffs = (core_phase @ core_wave).ravel()          # same expansion as training
-    surface = bisplev(phase, wave, (self.phaseknotloc, self.waveknotloc,
-                                    coeffs, self.bsorder, self.bsorder))
+if getattr(self, 'surface_type', 'bspline') == 'tt':
+    core_phase, core_wave, core_mass = params_to_tt_cores(
+        np.asarray(comppars), self.tt_core_sizes[i])
+    if core_mass is not None and self.tt_mass_knots is not None:
+        core_phase = core_phase @ np.asarray(_interp_mass_core(
+            core_mass, 10.0, jnp.asarray(self.tt_mass_knots)))
+    comppars = (core_phase @ core_wave).ravel()        # same expansion as training
+# then the usual B-spline branch: bisplev(phase, wave, (phaseknotloc, waveknotloc, comppars, ...))
 ```
 
-With a TT mass axis (`tt_mass_bins > 0`), the output surface also has to choose a reference host mass. Today the mass core is silently ignored there.
-
-Add a test: for random cores, `SALTModel` under TT must equal `SALTModel` under B-spline given the expanded coefficients. After the fix, `tt_surface_on_grid` has no callers and can be removed or documented as unrelated to training.
+- **TT mass axis** (`tt_mass_bins > 0`): the output surface is the one at host log-mass 10, the value training gives SNe without a mass. The old output code ignored the mass core.
+- **Removed:** `tt_surface_on_grid` (no callers left) with its `RectBivariateSpline` import, and `tt_phase_centers`/`tt_wave_centers` in `_setup_tt_surfaces`.
+- **Test:** `test_tt_saltmodel_matches_training_expansion` in `saltshaker/tests/test_tt_training.py`. It checks that `SALTModel` under TT equals scipy's `bisplev` of the coefficients from training's `_expand_tt_components_impl`, with and without a mass axis, on clamped knot vectors.
+- **Checks:** run on the saved parameters of TT ranks 5, 10 and 15, the fixed `SALTModel` gives M0's largest value as 0.510, 0.516 and 0.517 at −1 d and 4,090 Å, with the B-band peak at −1 d. This matches the trained-surface column of the table above. Plain `pytest` from the repository root: 122 passed.
 
 ### What still holds after the fix
 
@@ -184,7 +190,7 @@ In `saltshaker/tests/test_tt_training.py` or a new file:
 - **Gradient.** `jax.grad` of the summed squared residuals with respect to TT parameters matches finite differences.
 - **Shapes.** Matrix column counts equal `n_bspline_coeffs` under TT.
 - **Not zero.** With `regularize = True` and TT, at least one regularization residual is non-zero for a non-trivial surface. This guards against the current silent zero.
-- **Output (step 0).** `SALTModel` under TT equals `bisplev` of the expanded coefficients.
+- **Output (step 0, done).** `SALTModel` under TT equals `bisplev` of the expanded coefficients (`test_tt_saltmodel_matches_training_expansion`).
 
 Also run `test_likelihood.py`, `test_colorlaw.py` and `test_specrecal.py`, as `CLAUDE.md` requires for likelihood changes. The B-spline path must stay byte-identical: under B-spline, `componentcoeffs(x)` is exactly `x[self.icomponents]`.
 
@@ -207,7 +213,7 @@ Points to consider:
 
 ## Validation plan
 
-All runs on the GPU with `errors_from_hessianapprox = False`, on the same data and configuration as the runs in `BSPLINE_VS_TT.md`. Step 0 must be merged first, or every template comparison below has to be computed from the parameters (as `tt_trained_metrics.py` does).
+All runs on the GPU with `errors_from_hessianapprox = False`, on the same data and configuration as the runs in `BSPLINE_VS_TT.md`. Step 0 is done, so runs made from now on write correct templates. For runs made before it, template comparisons have to be computed from the parameters (as `tt_trained_metrics.py` does).
 
 1. **Rerun the unregularized TT ranks 5, 10, 15** only if step 0 changes anything besides the output. It should not: the parameters are unchanged, so the existing runs can be re-analysed from `salt3_parameters.dat`.
 2. **Regularized TT, rank 10, with the B-spline weights.** Compare with B-spline and with unregularized rank 10.
@@ -234,7 +240,7 @@ Success criteria for a first version:
 
 | Task | Estimate |
 |---|---|
-| Step 0: output fix + test | 1–2 h |
+| Step 0: output fix + test | done |
 | Steps 1–4: code | 2–3 h |
 | Step 6: tests | 2–3 h |
 | Validation runs (4–8 runs × ~13 min) and analysis | about one day, mostly waiting |

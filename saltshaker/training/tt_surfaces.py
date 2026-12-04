@@ -17,7 +17,6 @@ All functions are JAX-compatible for autodiff in the training loop.
 """
 
 import numpy as np
-from scipy.interpolate import RectBivariateSpline
 from saltshaker.util.jax_bspline import jax_bisplev as bisplev
 
 import jax
@@ -321,60 +320,6 @@ def tt_surface_from_params(params, sizes, mass_value=None, mass_knots=None):
                           mass_value, mass_knots)
     else:
         return tt_eval_2d(core_phase, core_wave, None, None)
-
-
-# ---------------------------------------------------------------------------
-# Evaluation on interpolated grids (for SALTModel compatibility)
-# ---------------------------------------------------------------------------
-
-def tt_surface_on_grid(core_phase, core_wave, phase_knots, wave_knots,
-                       eval_phase, eval_wave, bsorder=3,
-                       core_mass=None, mass_value=None, mass_knots=None):
-    """Evaluate TT surface on arbitrary phase/wave grids using interpolation.
-
-    The TT cores are defined on B-spline knot locations. To evaluate on
-    the fine interpolation grid, we:
-    1. Reconstruct the surface on the knot grid from TT cores
-    2. Use RectBivariateSpline to interpolate to the evaluation grid
-
-    This preserves compatibility with SALTShaker's B-spline interpolation
-    while using TT cores as the underlying parameterization.
-
-    Parameters
-    ----------
-    core_phase : array (n_phase_knots, r)
-    core_wave : array (r, n_wave_knots)
-    phase_knots : array
-        Phase knot locations (not the full B-spline knot vector).
-    wave_knots : array
-        Wavelength knot locations.
-    eval_phase : array
-        Phase grid to evaluate on.
-    eval_wave : array
-        Wavelength grid to evaluate on.
-    bsorder : int
-        B-spline order for interpolation.
-    core_mass : array or None
-    mass_value : float or None
-    mass_knots : array or None
-
-    Returns
-    -------
-    surface : array (len(eval_phase), len(eval_wave))
-    """
-    # Reconstruct on knot grid
-    if core_mass is not None and mass_value is not None:
-        mass_matrix = _interp_mass_core(core_mass, mass_value, mass_knots)
-        knot_surface = core_phase @ mass_matrix @ core_wave
-    else:
-        knot_surface = core_phase @ core_wave
-
-    # Interpolate to evaluation grid
-    # phase_knots and wave_knots are the centers of the B-spline knot intervals
-    interp = RectBivariateSpline(phase_knots, wave_knots, knot_surface,
-                                  kx=min(bsorder, len(phase_knots) - 1),
-                                  ky=min(bsorder, len(wave_knots) - 1))
-    return interp(eval_phase, eval_wave)
 
 
 # ---------------------------------------------------------------------------
