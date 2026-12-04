@@ -1,8 +1,19 @@
 # SALTShaker: B-spline vs. Tensor Train training on the full Pantheon+ sample
 
 **Date:** December 2–3, 2026  
-**Code:** branch `fix/laptop_oom`, commit `79733830`. This branch contains the [tt-surfaces-v2 branch](https://github.com/mcoughlin/SALTShaker/tree/tt-surfaces-v2) plus fixes for memory use and B-spline evaluation at the edges of the knot range.  
+**Code:** branch `tt-regularization`, commit `faa1ca03`. It contains the [tt-surfaces-v2 branch](https://github.com/mcoughlin/SALTShaker/tree/tt-surfaces-v2) plus fixes for memory use and B-spline evaluation. The runs were made at commit `79733830`, whose training code is the same; the TT template files are the output of `faa1ca03`'s `SALTModel` for the trained parameters.  
 **Purpose:** Compare full trainings with B-spline surfaces and with Tensor Train (TT) surfaces of rank 5, 10 and 15, on the same data, the same hardware and the same code.
+
+## Summary
+
+TT surfaces are trained **without regularization**, and **without the B-band normalization constraints or final rescaling**. With that:
+
+- **Fit.** All TT ranks reach a data chi² within 0.8% of B-spline. The data chi² does not improve with rank, so the optimizer's end point varies with rank.
+- **Per-SN parameters and color.** At ranks 10 and 15, x0 agrees with B-spline to 0.008–0.010 mag scatter (offset +0.6–0.7%) and x1 to 0.09–0.11 rms. Rank 5 is about twice as far off. The color law and c agree closely at every rank.
+- **M0 where the data constrain it.** TT M0 peaks at −1 d, 4,090 Å, like B-spline. Between 3,000 and 9,000 Å it is within 1–7% rms of B-spline, and at phase 0 within 0.8–0.9% at ranks 10 and 15.
+- **Weakly constrained regions.** The UV, the red end and M1 differ strongly from B-spline: M1 by 17–27× above 9,000 Å. TT has 5–6× as many negative M0 points. The UV, early phases, negative flux and M1 roughness get worse with rank.
+- **Speed.** An iteration costs the same as for B-spline (about 0.4 s), because the cores are expanded to the full B-spline coefficients before every evaluation.
+- **Next step.** Regularization for TT, applied to the expanded coefficients; see `TT_REGULARIZATION.md`.
 
 ## Setup
 
@@ -32,14 +43,11 @@ All other settings were identical, including:
 - `constraints = centeranddecorrelatedcolorsandcoords, fixbbandfluxes, fixinitialflux`.
 
 **B-spline was run twice.** Both runs used the same configuration and gave exactly the same final chi², log-likelihood and output files. They also took the same number of optimizer iterations and function evaluations in every stage, so the optimizer is deterministic for a given configuration. Only the run time differed; see **Timing**. All output comparisons below use run 2, in `output_full_gpu/`.
-
-Earlier B-spline runs with `errors_from_hessianapprox = True` gave the same fit. The Hessian step only adds error estimates after the fit.
-
 ## How TT mode differs in the code
 
 These differences explain much of what follows.
 
-- **Expansion to B-spline coefficients.** Each component's TT cores (phase × rank and rank × wavelength) are multiplied out to the full grid of B-spline coefficients before every model evaluation. The cost per iteration is therefore close to the B-spline cost.
+- **Expansion to B-spline coefficients.** Each component's TT cores (phase × rank and rank × wavelength) are multiplied out to the full grid of B-spline coefficients before every model evaluation. The cost per iteration is therefore close to the B-spline cost. The output templates evaluate the same expanded coefficients as B-spline surfaces, so they show exactly the surface training fits.
 - **No regularization.** The dyadic, phase-gradient and wavelength-gradient regularization terms are set to zero for TT. A code comment says regularization is applied to the TT cores, but no code does this. `regularize = True` has no effect.
 - **Normalization constraints skipped.** `fixbbandfluxes` and `fixinitialflux` return their input unchanged under TT. The comment says the priors handle normalization, but `m0prior` and `m1prior` were off in all runs. Nothing therefore fixed M0's B-band flux, the scale shared between x0 and M0, or M1's B-band flux at peak.
 - **No final rescaling.** The final rescaling to SALT definitions (`onedfinaldefinitions`) returns the parameters unchanged under TT.
@@ -127,7 +135,7 @@ SNe with |Δx1| > 1 in at least one TT run:
 
 - **c follows x1.** Wherever x1 moves by more than 1, c moves the same way, by 0.04 to 0.12: redder when x1 rises, bluer when it falls. For example, 2009kq at rank 15 has Δx1 = −2.03 and Δc = −0.115.
 - **The outliers change with rank.** The large outliers are different SNe at each rank and do not shrink steadily. 2009kq goes from +1.15 at rank 10 to −2.03 at rank 15.
-- **x0 offset.** It follows the B-band flux of TT's M0 at peak (next section): −2.6% at rank 5, −1.1% at rank 10 and −1.4% at rank 15. This is the scale shared between x0 and M0 that is left free when `fixbbandfluxes` and `m0prior` are inactive.
+- **x0 offset.** It mirrors the B-band flux of TT's M0 at peak (next section): −2.4% at rank 5, −0.9% at rank 10 and −1.0% at rank 15, against x0 offsets of +2.0%, +0.6% and +0.7%. This is the scale shared between x0 and M0 that is left free when `fixbbandfluxes` and `m0prior` are inactive.
 
 ### Color law
 
@@ -137,52 +145,54 @@ The fitted color law is almost the same in all runs. The five coefficients diffe
 
 Comparisons are on the full output grid, 1-day by 10-Å steps from −20 to 50 d and 2,000 to 11,000 Å (71 × 901 points). The B-band flux uses a top-hat filter over 3,900–4,900 Å, which is enough for relative comparisons.
 
-Phase is in rest-frame days relative to t0, the time of B-band maximum. The "largest value on the grid" rows give the single largest value of each surface over all phases and wavelengths, and where it occurs. They are not a light-curve peak time.
+Phase is in rest-frame days relative to t0, the time of B-band maximum. The "largest absolute value on the grid" rows give the single largest absolute value of each surface over all phases and wavelengths, with its sign, and where it occurs. They are not a light-curve peak time. Roughness is the rms second difference along wavelength, divided by the largest absolute value of the B-spline surface of the same component.
 
 | | B-spline | TT rank 5 | TT rank 10 | TT rank 15 |
 |---|---:|---:|---:|---:|
 | Rank of the surface | 20 | 5 | 10 | 15 |
-| M0 B-band flux at phase 0 | 36.41 | 35.45 (−2.6%) | 36.02 (−1.1%) | 35.91 (−1.4%) |
-| M1 / M0 B-band flux at phase 0 | 0.23% | 1.73% | −0.38% | −0.19% |
-| M0 largest value on the grid | 0.523 | 0.764 | 0.816 | 0.831 |
-| … at phase | −1 d | −6 d | −7 d | −7 d |
-| … at wavelength | 4,090 Å | 3,590 Å | 3,890 Å | 3,890 Å |
-| M1 largest value on the grid | 0.089 | 0.130 | 0.201 | 0.276 |
-| … at phase | −5 d | −11 d | −13 d | −7 d |
-| … at wavelength | 3,070 Å | 3,050 Å | 10,370 Å | 2,170 Å |
-| M0 points below −1% of M0 peak | 572 | 3,420 | 3,685 | 4,247 |
-| M1 points below −1% of M0 peak | 2,698 | 7,965 | 10,163 | 11,144 |
-| M0 wavelength roughness (rms 2nd difference / M0 peak) | 1.3e-3 | 4.3e-3 | 6.0e-3 | 5.7e-3 |
-| M1 wavelength roughness (rms 2nd difference / M1 peak) | 2.6e-3 | 1.1e-2 | 2.2e-2 | 3.4e-2 |
-| M0 at phase 0, rms relative difference over 3,500–8,000 Å | — | 8.4% | 7.0% | 6.7% |
+| M0 B-band flux at phase 0 | 36.41 | 35.54 (−2.4%) | 36.10 (−0.9%) | 36.03 (−1.0%) |
+| M1 / M0 B-band flux at phase 0 | 0.23% | 1.51% | −0.46% | −0.31% |
+| M0 largest absolute value on the grid | 0.523 | 0.510 | 0.516 | 0.517 |
+| … at phase | −1 d | −1 d | −1 d | −1 d |
+| … at wavelength | 4,090 Å | 4,090 Å | 4,090 Å | 4,090 Å |
+| M0 B-band light-curve peak (top-hat) | −1 d | −1 d | −1 d | −1 d |
+| M1 largest absolute value on the grid | 0.089 | −0.092 | −0.081 | −0.120 |
+| … at phase | −5 d | 27 d | 29 d | 29 d |
+| … at wavelength | 3,070 Å | 11,000 Å | 2,490 Å | 2,480 Å |
+| B-spline M1 at that point | 0.089 | −0.00001 | −0.0017 | −0.0019 |
+| M0 points below −1% of M0 peak | 572 | 2,786 | 2,883 | 3,464 |
+| M1 points below −1% of M0 peak | 2,698 | 4,633 | 5,914 | 6,774 |
+| M0 wavelength roughness | 1.26e-3 | 1.26e-3 | 1.34e-3 | 1.39e-3 |
+| M1 wavelength roughness | 2.56e-3 | 2.71e-3 | 3.75e-3 | 4.57e-3 |
+| M0 at phase 0, rms relative difference over 3,500–8,000 Å | — | 2.4% | 0.8% | 0.9% |
 
 The next table shows how much TT differs from B-spline. Each entry is the rms of the difference, relative to the rms of the B-spline surface in that range.
 
 | Range | M0, rank 5 | M0, rank 10 | M0, rank 15 | M1, rank 5 | M1, rank 10 | M1, rank 15 |
 |---|---:|---:|---:|---:|---:|---:|
-| Whole grid | 0.43 | 0.45 | 0.45 | 1.35 | 1.68 | 2.15 |
-| −20 to −10 d | 1.13 | 1.27 | 1.31 | 1.01 | 1.48 | 1.45 |
-| −10 to +10 d | 0.43 | 0.43 | 0.42 | 1.22 | 1.67 | 2.01 |
-| +10 to +50 d | 0.30 | 0.36 | 0.46 | 1.71 | 1.85 | 2.73 |
-| 2,000–3,000 Å | 0.90 | 1.57 | 1.52 | 3.0 | 4.9 | 8.7 |
-| 3,000–4,000 Å | 0.43 | 0.44 | 0.46 | 0.84 | 0.94 | 1.13 |
-| 4,000–7,000 Å | 0.31 | 0.32 | 0.32 | 0.73 | 0.84 | 0.84 |
-| 7,000–9,000 Å | 0.25 | 0.27 | 0.27 | 1.16 | 1.33 | 1.60 |
-| 9,000–11,000 Å | 3.3 | 2.7 | 2.8 | 40 | 45 | 34 |
+| Whole grid | 0.17 | 0.13 | 0.14 | 0.81 | 0.77 | 0.93 |
+| −20 to −10 d | 0.27 | 0.29 | 0.35 | 0.67 | 0.77 | 0.74 |
+| −10 to +10 d | 0.15 | 0.10 | 0.10 | 0.55 | 0.48 | 0.55 |
+| +10 to +50 d | 0.22 | 0.20 | 0.25 | 1.17 | 1.08 | 1.39 |
+| 2,000–3,000 Å | 0.47 | 0.56 | 0.68 | 1.76 | 2.33 | 3.68 |
+| 3,000–4,000 Å | 0.06 | 0.05 | 0.07 | 0.47 | 0.42 | 0.52 |
+| 4,000–7,000 Å | 0.03 | 0.01 | 0.01 | 0.27 | 0.15 | 0.11 |
+| 7,000–9,000 Å | 0.06 | 0.06 | 0.06 | 0.55 | 0.49 | 0.57 |
+| 9,000–11,000 Å | 2.22 | 1.45 | 1.59 | 26.9 | 23.0 | 17.4 |
 
 Notable features:
 
-- **Near-UV spike in M0.** TT's M0 peaks at 0.76 at −6 d, 3,590 Å at rank 5, and at 0.82–0.83 at −7 d, 3,890 Å at ranks 10 and 15. B-spline has 0.33 and 0.37 at those points, and its maximum anywhere is 0.52. Without regularization, the cores put large features where the data constrain the surface only weakly.
-- **The red end and UV are unconstrained.** Above 9,000 Å and below 3,000 Å, where there are few data, TT departs strongly from B-spline: by 2.7–3.3× for M0 and 34–45× for M1. M1's largest value grows with rank: 0.13, 0.20 and 0.28. At ranks 10 and 15 it lies where B-spline's M1 is essentially zero, at 10,370 Å and 2,170 Å, and at rank 15 it is 3.1× B-spline's M1 maximum.
-- **The B-band normalization is not fixed.** M0's B-band flux at peak is 1.1–2.6% below B-spline's. M1 carries between −0.4% and +1.7% of M0's B-band flux at peak, against 0.23% for B-spline. Nothing holds either value, because `fixbbandfluxes` is skipped, `m0prior` and `m1prior` are off and the final rescaling is skipped.
-- **Rougher and more negative.** TT surfaces are 3–13× rougher in wavelength and have 3–7× more points of significant negative flux. Both grow with rank, most clearly in M1: its roughness doubles from rank 5 to 10 and grows another 1.5× at rank 15.
+- **M0 near peak and in the optical matches B-spline.** In all TT runs M0's largest value is at −1 d, 4,090 Å, as for B-spline, and only 1–2.5% lower. Its B-band light curve also peaks at −1 d. Between 3,000 and 9,000 Å, M0 differs from B-spline by 1–7% rms. At phase 0 over 3,500–8,000 Å the difference is 2.4% at rank 5 and 0.8–0.9% at ranks 10 and 15.
+- **The red end and UV are unconstrained.** Above 9,000 Å and below 3,000 Å, where there are few data, TT departs strongly from B-spline: by 1.5–2.2× for M0 and 17–27× for M1 at the red end, and by 0.5–0.7× for M0 and 1.8–3.7× for M1 in the UV. M1's largest absolute value is negative in every TT run and sits where B-spline's M1 is almost zero: at the red edge (11,000 Å, 27 d) at rank 5, and in the UV near 2,480 Å at 29 d at ranks 10 and 15. At rank 15 it is 1.3× B-spline's M1 maximum.
+- **The B-band normalization is not fixed.** M0's B-band flux at peak is 0.9–2.4% below B-spline's. M1 carries between −0.5% and +1.5% of M0's B-band flux at peak, against 0.23% for B-spline. Nothing holds either value, because `fixbbandfluxes` is skipped, `m0prior` and `m1prior` are off and the final rescaling is skipped.
+- **More negative flux, and M1 rougher.** TT has 4.9–6.1× as many significantly negative M0 points as B-spline, and 1.7–2.5× as many M1 points. M0's roughness is close to B-spline's (equal at rank 5, +6% at rank 10, +10% at rank 15). M1's grows with rank: +6%, +46% and +79% over B-spline.
 
 **Effect of rank:**
-- **What improves.** With higher rank, the M0 spectrum at peak in the optical moves steadily closer to B-spline (8.4%, 7.0% and 6.7%), and so does the color law. The per-SN parameters and the B-band normalization move much closer from rank 5 to 10. They change little, or move slightly back, at rank 15.
-- **What gets worse.** The extra freedom goes into regions the data constrain weakly: the UV, the red end, early phases and, for M1, late phases. There the surfaces become steadily larger, rougher and more negative. M1 drifts further from B-spline with every step in rank (whole-grid difference 1.35, 1.68 and 2.15).
-- Without regularization, more rank produces more unphysical structure, and no rank tested gives surfaces close to B-spline.
+- **What improves.** From rank 5 to 10, the M0 spectrum at peak moves much closer to B-spline (2.4% to 0.8%), and so do the per-SN parameters and the B-band normalization. Rank 15 changes these little or moves slightly back. The color law moves closer at every step. The red end also moves closer from rank 5 to 10 (M0 2.22 to 1.45, M1 26.9 to 23.0), though it stays far from B-spline.
+- **What gets worse.** The UV and early phases move further from B-spline with every step in rank (M0 below 3,000 Å: 0.47, 0.56, 0.68; M1: 1.76, 2.33, 3.68). Negative-flux counts and M1's roughness grow steadily with rank.
+- Without regularization, extra rank improves the well-constrained optical region up to rank 10. Beyond that it mostly adds structure in the UV, at early phases and in M1. M0 is close to B-spline in the optical at ranks 10 and 15. M1, the UV and the red end are not close at any rank.
 
-M0 and M1 are not unique on their own: part of M1 can move into M0 if x1 shifts to compensate. Some of the component-level differences may therefore be this degeneracy rather than differences in the model flux. The red-end and UV divergence, the near-UV spikes and the B-band offsets are each large enough to matter regardless.
+M0 and M1 are not unique on their own: part of M1 can move into M0 if x1 shifts to compensate. Some of the component-level differences may therefore be this degeneracy rather than differences in the model flux. The red-end and UV divergence of M1 and the B-band offsets are each large enough to matter regardless.
 
 ### Timing
 
@@ -253,17 +263,18 @@ Each iteration includes a backtracking line search of about 5–40 function eval
 
 1. **The TT path works end to end on the full sample.** TT training at ranks 5, 10 and 15 runs on the full Pantheon+ training set on a 4 GB laptop GPU in 12.6–13.8 minutes, against 14.1–15.2 minutes for B-spline. That is with 71%, 42% and 13% fewer surface parameters.
 2. **chi² does not rank the models.** Most of TT's lower total chi² comes from regularization terms that are zero under TT. The data chi² does not improve with rank (rank 5 lowest, rank 10 highest), even though each higher rank includes every lower-rank surface, so the optimizer's end point varies with rank. The log-likelihood improves steadily with rank, in a different order from chi².
-3. **Higher rank helps what the data constrain, up to a point.**
-   - The optical M0 spectrum at peak and the color law move steadily closer to B-spline as the rank grows.
+3. **Where the data constrain it, TT M0 matches B-spline, and higher rank helps up to rank 10.**
+   - In every TT run M0 peaks at −1 d, 4,090 Å, as for B-spline. Its B-band light curve also peaks at −1 d.
+   - The M0 spectrum at peak (3,500–8,000 Å) differs from B-spline by 2.4% at rank 5 and 0.8–0.9% at ranks 10 and 15. The color law moves closer at every rank.
    - The per-SN parameters move much closer from rank 5 to 10: the x0 scatter drops from 0.020 to 0.008 mag, and the x1 rms difference from 0.20 to 0.09.
    - At rank 15 they stay at about that level (0.010 mag; 0.11), but a different set of SNe become x1 outliers.
-4. **Higher rank makes the rest worse without regularization.** The extra freedom goes into the UV, the red end and early and late phases. There the surfaces become steadily larger, rougher and more negative, especially M1. No rank tested gives surfaces usable as a SALT model.
+4. **Without regularization, the weakly constrained regions are not usable.** M1 differs from B-spline by 17–27× above 9,000 Å and by 1.8–3.7× below 3,000 Å, and its largest absolute value lies where B-spline's M1 is almost zero. TT has 5–6× as many negative M0 points as B-spline. The UV, early phases, negative flux and M1's roughness get worse with every step in rank. The red end improves from rank 5 to 10 but stays far from B-spline.
 5. **Color is robust.** The color law and per-SN c change very little at any rank.
 6. **No speed gain from TT itself.** An iteration costs the same with TT. Shorter run times at ranks 10 and 15 come from individual optimizer stages converging in fewer iterations, not from cheaper steps, and don't follow a trend with rank. A real speed-up would need the TT cores contracted directly in the model evaluation, without expanding to B-spline coefficients.
 
 ## Next steps
 
-1. **Implement regularization for TT.** The rank sweep shows this is needed before more rank is useful: without it, each step in rank adds structure in regions with few data. The cores are already expanded to B-spline coefficients, so the existing regularization could act on the expanded coefficients.
+1. **Implement regularization for TT.** The rank sweep shows this is needed before more rank is useful: without it, each step in rank adds structure in the UV, at early phases and in M1. The cores are already expanded to B-spline coefficients, so the existing regularization can act on the expanded coefficients. The design and implementation plan is in `TT_REGULARIZATION.md`.
 2. **Enable the normalization priors.** Turn on `m0prior` and `m1prior`, which already handle TT. This replaces the skipped `fixbbandfluxes` constraint.
 3. **Repeat the rank sweep, once regularization is in place.** A truncated SVD of the trained B-spline templates gives these rms errors:
 

@@ -13,7 +13,7 @@ Related: `BSPLINE_VS_TT.md` (B-spline vs TT ranks 5, 10, 15, all trained without
 
 ## Step 0 (prerequisite): TT templates are written from the wrong surface — DONE
 
-**Done on 2026-12-03** on branch `tt-regularization`; see "Fix" below for what changed. TT output directories written before the fix still contain the wrong templates. Their `salt3_parameters.dat` files are correct, so the templates can be rebuilt from them without retraining.
+**Done on 2026-12-03** on branch `tt-regularization`; see "Fix" below for what changed. TT output directories written before the fix contain the wrong templates, but their `salt3_parameters.dat` files are correct. For `output_tt_gpu`, `output_tt_gpu_r10` and `output_tt_gpu_r15`, the templates were rebuilt from the parameters with the fixed `SALTModel` (script `rebuild_tt_templates.py` in the session scratchpad). The old files are kept as `salt3_template_*.dat.interp_bug`.
 
 ### What is wrong
 
@@ -248,7 +248,7 @@ Success criteria for a first version:
 
 ## Effect on `BSPLINE_VS_TT.md`
 
-The template sections of `BSPLINE_VS_TT.md` were computed from the written template files. For TT those are affected by the step-0 bug: the maxima rows, the region tables, the negative-point and roughness counts, the phase-0 difference and the M1/M0 B-band ratios. These need to be redone from the trained surfaces. The fit summary, chi² breakdown, per-SN parameters, color law and timing sections are not affected.
+The template sections of `BSPLINE_VS_TT.md` were computed from the written template files. For TT those are affected by the step-0 bug: the maxima rows, the region tables, the negative-point and roughness counts, the phase-0 difference and the M1/M0 B-band ratios. **Done:** these sections were redone on 2026-12-03 from the rebuilt templates, and the conclusions were revised to match. The fit summary, chi² breakdown, per-SN parameters, color law and timing sections are not affected.
 
 ## Open questions
 
