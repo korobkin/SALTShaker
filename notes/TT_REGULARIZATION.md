@@ -1,8 +1,8 @@
 # Regularization for TT surfaces: design and implementation plan
 
-Date: 2026-12-03. Branch: `tt-regularization`. Status: step 0 (TT template output) done; regularization itself (steps 1–6) not started.
+Date: 2026-12-03, updated 2026-12-04. Branch: `tt-regularization`. Status: step 0 (TT template output) and steps 1–6 (regularization code, docs and tests) done, in commits `faa1ca03` and `822b3117`. Validation runs at ranks 5, 10 and 15 done with the B-spline weights; see **Validation results**. Regularization works; 4 of 5 success criteria met, and the per-SN criterion is narrowly missed.
 
-Related: `BSPLINE_VS_TT.md` (B-spline vs TT ranks 5, 10, 15, all trained without regularization).
+Related: `BSPLINE_VS_TT.md` (B-spline vs TT ranks 5, 10 and 15, with and without regularization).
 
 ## Summary
 
@@ -10,6 +10,7 @@ Related: `BSPLINE_VS_TT.md` (B-spline vs TT ranks 5, 10, 15, all trained without
 - The existing B-spline regularization can be reused unchanged by applying it to the B-spline coefficients that TT already expands to. This takes about 30–50 lines in `saltresids.py`, plus tests.
 - **Step 0, done: fix the template output first.** For TT, the templates written to `salt3_template_*.dat` were not the trained model. This bug affects every TT comparison made before the fix, and it had to be fixed before the effect of regularization can be measured.
 - The main work after the code is tuning the weights and validating with training runs, about 13 min each on the GPU.
+- **Result (2026-12-04):** with the B-spline weights unchanged, regularization fixes the UV, the red end, negative flux and M1 roughness at every rank, and the surfaces now approach B-spline as the rank grows. The data chi² is lower than without regularization. The per-SN parameters are about as close to B-spline as before, not closer. The optical spectrum at peak is slightly further from B-spline, and the prior chi² grows from about 25 to 117–236. No weight scan was needed.
 
 ## Step 0 (prerequisite): TT templates are written from the wrong surface — DONE
 
@@ -122,6 +123,23 @@ Reasons:
 
 All in `saltshaker/training/saltresids.py` unless noted.
 
+**Steps 1–6 done on 2026-12-03**, as planned below, with these details:
+
+- **Steps 1–4.** The four matrices are built for TT with `n_bspline_coeffs` columns. `componentcoeffs(x)` expands the cores. The three penalty functions call it once each and pass the result on to `regularizedsurfaces(x, coeffs)`. The misleading comment is replaced.
+- **Mass axis.** `SALTResids.__init__` raises `NotImplementedError` for `tt_mass_bins > 0` with `regularize = True`. Such runs previously trained silently without regularization; they now need `regularize = False`.
+- **`priors.py:208`** stores `componentderiv` as `__componentderivs__`, but nothing reads it. No change was needed.
+- **Step 5.** `docs/tt_surfaces.rst` has a new "Regularization" paragraph and a note in the mass-axis example. No new options.
+- **Step 6.** New `saltshaker/tests/test_tt_regularization.py`, 6 tests, about 25 s. It builds real `SALTResids` objects from `testdata/`: B-spline, and TT at full rank (r = 20). The tests check that:
+  - the matrix shapes are right and the matrices are non-empty;
+  - the TT penalties equal the B-spline penalties of the expanded surface;
+  - the penalties are unchanged when the cores are replaced by an equivalent pair;
+  - the gradient matches finite differences;
+  - the mass-axis case is refused.
+
+  Five of the six fail on the old code; the core-replacement test passes there only because all penalties were zero.
+- **The B-spline and TT starting points differ.** The B-spline start replaces negative M0 coefficients with 1e-4 (`TrainSALT.py:751`), and the TT start does not (156 of 5,040 coefficients on `testdata/`). The full-rank test allows for this. It is not related to regularization.
+- **Checks.** Plain `pytest`: 128 passed. On `testdata/`, the B-spline regularization residuals and their gradient are bit-for-bit identical before and after the change.
+
 ### 1. Build the matrices for TT
 
 At line 594, drop the TT condition and size the matrices by the number of B-spline coefficients:
@@ -211,14 +229,19 @@ Points to consider:
 - **The dyadic term competes with rank.** It penalizes surfaces that are not locally of the form g(phase)·h(wave), which is a rank-1 shape. A rank-1 TT surface makes it exactly zero, and at rank 10–15 it pulls the surface back toward rank 1. With `regulardyad = 2e6` this may cancel most of the benefit of higher rank. Expect to scan `regulardyad` (for example 2e6, 2e5, 2e4) at a fixed rank.
 - **Fewer parameters may need less smoothing.** TT already restricts the surface, so the same weights may over-smooth. Lower weights are the second thing to try if the data chi² gets noticeably worse than B-spline's.
 
+**Outcome with the B-spline weights:**
+- **The dyadic term did not dominate.** It ends at 8–17 of about 84,000, at or below B-spline's 17. Most of the regularization chi² is the phase term: 948, 556 and 513 at ranks 5, 10 and 15, against 1,369 for B-spline. Higher rank still improves the surfaces, so the dyadic term is not cancelling the extra rank.
+- **There is no sign of over-smoothing.** The data chi² is below both B-spline and unregularized TT at every rank.
+- **Possible reasons to tune later:** M1 in the UV (0.95–1.18× B-spline's rms) and M0 at early phases (0.22–0.32) are the largest remaining differences. A `regulardyad` scan at rank 15 would show whether they can come closer.
+
 ## Validation plan
 
 All runs on the GPU with `errors_from_hessianapprox = False`, on the same data and configuration as the runs in `BSPLINE_VS_TT.md`. Step 0 is done, so runs made from now on write correct templates. For runs made before it, template comparisons have to be computed from the parameters (as `tt_trained_metrics.py` does).
 
-1. **Rerun the unregularized TT ranks 5, 10, 15** only if step 0 changes anything besides the output. It should not: the parameters are unchanged, so the existing runs can be re-analysed from `salt3_parameters.dat`.
-2. **Regularized TT, rank 10, with the B-spline weights.** Compare with B-spline and with unregularized rank 10.
-3. **Scan `regulardyad`** at rank 10 if step 2 shows the dyadic term dominating the prior/regularization chi².
-4. **Ranks 5 and 15** with the chosen weights, to see whether the trend with rank changes sign.
+1. **Rerun the unregularized TT ranks 5, 10, 15** only if step 0 changes anything besides the output. It should not: the parameters are unchanged, so the existing runs can be re-analysed from `salt3_parameters.dat`. **Not needed:** the templates were rebuilt from the parameters.
+2. **Regularized TT, rank 10, with the B-spline weights.** Compare with B-spline and with unregularized rank 10. **Done** (`output_tt_gpu_r10_reg`).
+3. **Scan `regulardyad`** at rank 10 if step 2 shows the dyadic term dominating the prior/regularization chi². **Not needed:** the dyadic term is 17 of 84,182.
+4. **Ranks 5 and 15** with the chosen weights, to see whether the trend with rank changes sign. **Done** (`output_tt_gpu_r5_reg`, `output_tt_gpu_r15_reg`). The trend did change sign.
 
 Metrics, compared with the B-spline run:
 
@@ -236,15 +259,52 @@ Success criteria for a first version:
 - Per-SN parameters at least as close to B-spline as unregularized rank 10 (x0 scatter ≤ 0.008 mag, x1 rms ≤ 0.09).
 - No change in time per iteration beyond the ~8% run-to-run noise.
 
+## Validation results
+
+Runs of 2026-12-03, all on the GPU with the B-spline weights (`regulargradientphase = 1`, `regulargradientwave = 40`, `regulardyad = 2e6`). Full tables are in `BSPLINE_VS_TT.md`.
+
+### Against the success criteria
+
+| Criterion | Rank 5 | Rank 10 | Rank 15 | Verdict |
+|---|---|---|---|---|
+| Data chi² within ~1% of unregularized TT at the same rank | 82,762 vs 83,168 (−0.5%) | 83,323 vs 84,016 (−0.8%) | 83,394 vs 83,512 (−0.1%) | **met**, lower at every rank |
+| Red end (> 9,000 Å) much closer to B-spline: M0 / M1 rms difference | 0.22 / 0.64 (was 2.22 / 26.9) | 0.60 / 0.60 (was 1.45 / 23.0) | 0.59 / 0.73 (was 1.59 / 17.4) | **met** |
+| UV (< 3,000 Å) much closer to B-spline: M0 / M1 | 0.17 / 0.95 (was 0.47 / 1.76) | 0.21 / 1.18 (was 0.56 / 2.33) | 0.21 / 1.04 (was 0.68 / 3.68) | **met** for M0; M1 is 2–3.5× closer but still about 1× B-spline's rms |
+| Negative points close to B-spline (M0 572, M1 2,698) | 405 / 1,388 | 592 / 1,886 | 597 / 1,751 | **met** (was 2,786–3,464 / 4,633–6,774) |
+| M1 roughness not increasing with rank (B-spline 2.56e-3) | 1.55e-3 | 1.91e-3 | 1.91e-3 | **mostly met**: rises 5 → 10, flat 10 → 15, all below B-spline (was 2.71, 3.75, 4.57e-3) |
+| Per-SN at least as close as unregularized rank 10 (x0 scatter ≤ 0.008 mag, x1 rms ≤ 0.09) | 0.014 mag / 0.202 | 0.010 mag / 0.105 | 0.009 mag / 0.093 | **not met**, narrowly at rank 15; fewer outliers (\|Δx1\| > 1: 3, 1, 1 against 4, 2, 3) |
+| Time per iteration unchanged | 0.40 s | 0.41 s | 0.41 s | **met** |
+
+### What improved
+
+- **The weakly constrained regions.** M1's red end went from 17–27× B-spline's rms to 0.6–0.7×. Negative flux and roughness are at or below B-spline's, for both components and at every rank.
+- **The trend with rank reversed.** The whole-grid difference from B-spline now falls with rank: M0 0.060, 0.057, 0.054; M1 0.42, 0.40, 0.36. Without regularization it got worse with rank for M1 and in the UV and early phases.
+- **The fit.** The data chi² is lower than without regularization at every rank, and 0.5–1.3% below B-spline's.
+- **Per-SN stability across rank.** With regularization, ranks 10 and 15 share their only large x1 outlier (2009kq). Without it, the outliers changed from rank to rank. Regularized rank 15 is closer to B-spline than unregularized rank 15 (x0 scatter 0.009 vs 0.010 mag, x1 rms 0.093 vs 0.112).
+
+### What did not improve, or got worse
+
+- **Per-SN parameters at rank 10** are slightly further from B-spline than without regularization: x0 scatter 0.010 vs 0.008 mag, x1 rms 0.105 vs 0.086, c rms 0.0061 vs 0.0046. Rank 5 is about twice as far off either way.
+- **The optical spectrum at peak** (phase 0, 3,500–8,000 Å) is slightly further from B-spline: 3.3%, 1.1% and 1.2% at ranks 5, 10 and 15, against 2.4%, 0.8% and 0.9%.
+- **M1 in the UV** stays at about 1× B-spline's rms and does not improve with rank. **M0 at −20 to −10 d** is 0.22–0.32.
+- **The prior chi²** is 117–236, against 17–25 without regularization and 9 for B-spline. Which prior grows has not been examined.
+- **The optimizer's end point still varies with rank.** Rank 5 has the lowest total chi² (83,912), although ranks 10 and 15 can represent its surface.
+- **Rank 5 is slow to converge:** 1,301 iterations in the all-parameter fit, 20.8 min in total, against 13.8–14.9 min at ranks 10 and 15.
+- **The B-band normalization is unaffected,** as expected: M0 is 1.0–3.1% low at peak, with x0 compensating. It needs `m0prior`/`m1prior` or a TT version of `fixbbandfluxes`.
+
+### Conclusion
+
+Regularizing the expanded coefficients with the B-spline weights does what it was designed to do, without retuning and at no cost per iteration. Regularized rank 15 is the closest TT model to B-spline. The remaining differences (normalization, M1 in the UV, M0 at early phases, the per-SN scatter) are small enough that the next steps are the normalization priors and a full-rank (r = 20) consistency run, rather than more regularization work.
+
 ## Effort
 
 | Task | Estimate |
 |---|---|
 | Step 0: output fix + test | done |
-| Steps 1–4: code | 2–3 h |
-| Step 6: tests | 2–3 h |
-| Validation runs (4–8 runs × ~13 min) and analysis | about one day, mostly waiting |
-| Weight tuning | open-ended; depends on results of validation runs 2 and 3 |
+| Steps 1–4: code | done |
+| Step 6: tests | done |
+| Validation runs (4–8 runs × ~13 min) and analysis | done: 3 runs (ranks 5, 10, 15) |
+| Weight tuning | not needed for a first version; optional `regulardyad` scan at rank 15 |
 
 ## Effect on `BSPLINE_VS_TT.md`
 
