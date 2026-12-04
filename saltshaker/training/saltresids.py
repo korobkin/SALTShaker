@@ -60,6 +60,7 @@ from scipy.interpolate import (
 )
 from saltshaker.util.jax_bspline import jax_bisplev as bisplev
 from saltshaker.util.bsplinebasis import bsplinebasis, tensorbsplinebasis, tensorproductnonzeros
+from saltshaker.training.tt_surfaces import jax_params_to_tt_cores
 from saltshaker.util.sparseutils import bcoofromnonzeros
 from scipy.integrate import trapezoid as trapz
 from scipy import linalg
@@ -361,6 +362,10 @@ class SALTResids:
         if getattr(self, 'surface_type', 'bspline') == 'tt':
             if self.masscorrection_rank:
                 raise NotImplementedError("the host-mass correction cannot be combined with surface_type = tt")
+            if getattr(self, 'tt_mass_bins', 0) > 0 and getattr(self, 'regularize', False):
+                raise NotImplementedError(
+                    "regularization of TT surfaces with a host-mass axis (tt_mass_bins > 0) is not implemented; "
+                    "set regularize = False or tt_mass_bins = 0")
             self._setup_tt_surfaces()
 
         # Each SN's interpolation weights on the host-mass knots of the mass correction
@@ -586,12 +591,15 @@ class SALTResids:
 
         # Find the basis functions evaluated at the centers of the basis functions for use in the regularization derivatives;
         # rows run over phase points, then wavelength points
+        # The matrices act on B-spline coefficients. TT surfaces are regularized through
+        # their cores expanded to those coefficients (componentcoeffs), so the penalty
+        # depends only on the surface, not on how it is split between the cores.
         nregwave = self.waveRegularizationPoints.size
+        ncoeffs = (self.n_bspline_coeffs if getattr(self, 'surface_type', 'bspline') == 'tt'
+                   else self.im0.size)
         regularizationDerivs = []
         for dx, dy in [(0, 0), (1, 0), (0, 1), (1, 1)]:
-            # TT surfaces: regularization is applied directly to TT cores, not via
-            # B-spline basis derivatives, so these contribute zero
-            if self.bsorder == 0 or getattr(self, 'surface_type', 'bspline') == 'tt':
+            if self.bsorder == 0:
                 values, indices = np.zeros(0), np.zeros((0, 3), dtype=int)
             else:
                 values, indices = tensorproductnonzeros(
@@ -600,7 +608,7 @@ class SALTResids:
             rows = indices[:, 0] * nregwave + indices[:, 1]
             regularizationDerivs.append(bcoofromnonzeros(
                 values, np.stack([rows, indices[:, 2]], axis=-1),
-                (self.phaseRegularizationPoints.size * nregwave, self.im0.size)))
+                (self.phaseRegularizationPoints.size * nregwave, ncoeffs)))
         (
             self.componentderiv,
             self.dcompdphasederiv,
@@ -2580,14 +2588,29 @@ class SALTResids:
             plt.savefig(output, dpi=288)
         plt.clf()
 
-    def regularizedsurfaces(self, x):
+    def componentcoeffs(self, x):
+        """
+        B-spline coefficients of each component, shape (n_components [+ host], n_coefficients).
+
+        For TT surfaces, each component's cores are multiplied out to the coefficient
+        matrix that training evaluates; otherwise the parameters are the coefficients.
+        """
+        if getattr(self, 'surface_type', 'bspline') != 'tt':
+            return x[self.icomponents]
+        coeffs = []
+        for idx, sizes in zip(self.icomponents, self.tt_core_sizes):
+            core_phase, core_wave, _ = jax_params_to_tt_cores(x[idx], sizes)
+            coeffs.append((core_phase @ core_wave).ravel())
+        return jnp.stack(coeffs)
+
+    def regularizedsurfaces(self, x, coeffs=None):
         """
         Coefficients of the components, then of the host-mass correction at each knot.
 
         The gradient regularizations apply to all of them, relative to the components'
         fluxes, so the correction is smooth where data are sparse.
         """
-        surfaces = [x[self.icomponents]]
+        surfaces = [self.componentcoeffs(x) if coeffs is None else coeffs]
         if self.imasscorr.size:
             bases = self.masscorrbasesat(x)
             for weights in np.eye(len(self.masscorrection_knots)) - self.meanmassknotweights:
@@ -2614,7 +2637,7 @@ class SALTResids:
         ndarray
             Regularization residuals for dyadic term.
         """
-        coeffs = x[self.icomponents]
+        coeffs = self.componentcoeffs(x)
 
         fluxes = self.componentderiv @ coeffs.T
         dfluxdwave = self.dcompdwavederiv @ coeffs.T
@@ -2663,7 +2686,7 @@ class SALTResids:
         ndarray
             Regularization residuals for phase gradients.
         """
-        coeffs = x[self.icomponents]
+        coeffs = self.componentcoeffs(x)
         fluxes = self.componentderiv @ coeffs.T
         if self.regularizationScaleMethod == "clippedflux":
             denominator = jnp.clip(jnp.abs(fluxes), 0.004, None)
@@ -2685,7 +2708,7 @@ class SALTResids:
                 normalization[np.newaxis, :]
                 * ((self.dcompdphasederiv @ surface.T) / denominator / neff[:, np.newaxis])
             ).flatten()
-            for surface in self.regularizedsurfaces(x)
+            for surface in self.regularizedsurfaces(x, coeffs)
         ])
 
     def waveGradientRegularization(self, x, neff):
@@ -2707,7 +2730,7 @@ class SALTResids:
         ndarray
             Regularization residuals for wavelength gradients.
         """
-        coeffs = x[self.icomponents]
+        coeffs = self.componentcoeffs(x)
         fluxes = self.componentderiv @ coeffs.T
         if self.regularizationScaleMethod == "clippedflux":
             denominator = jnp.clip(jnp.abs(fluxes), 0.004, None)
@@ -2743,7 +2766,7 @@ class SALTResids:
                 * (dfluxdwave / denominator / neff[:, np.newaxis])
             ).flatten()
 
-        return jnp.concatenate([residuals(surface) for surface in self.regularizedsurfaces(x)])
+        return jnp.concatenate([residuals(surface) for surface in self.regularizedsurfaces(x, coeffs)])
 
 
 def fourierRegularization(self, x, neff):

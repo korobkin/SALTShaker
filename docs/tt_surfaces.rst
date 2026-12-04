@@ -74,6 +74,22 @@ The mass core is initialized as identity (no mass dependence) and the model
 learns mass-dependent spectral variations during training. Host masses are read
 from the ``HOST_LOGMASS`` field in SNANA FITS headers.
 
+**Regularization**:
+
+With ``regularize = True``, TT surfaces get the same dyadic, phase-gradient and
+wavelength-gradient regularization as B-spline surfaces, with the same weights
+(``regulardyad``, ``regulargradientphase``, ``regulargradientwave``). It acts on
+the expanded B-spline coefficients ``core_phase @ core_wave``, so it depends only
+on the surface. The cores themselves are not unique: ``core_phase @ A`` and
+``A⁻¹ @ core_wave`` give the same surface for any invertible r × r matrix ``A``.
+
+The weights were tuned for B-spline surfaces and may need retuning for TT. In
+particular, the dyadic term favours surfaces that are locally of the form
+g(phase)·h(wavelength), which works against higher ranks.
+
+Regularization is not implemented for TT surfaces with a mass dimension
+(``tt_mass_bins > 0``); training stops with an error unless ``regularize = False``.
+
 **Initialization**:
 
 TT cores are initialized by performing a truncated SVD on the B-spline
@@ -117,6 +133,9 @@ Here is a minimal model config for TT training with a host-mass dimension::
 The training data must include host galaxy masses in the SNANA FITS headers
 (``HOST_LOGMASS`` field). SNe without host mass information will use a default
 value of 10.0.
+
+Regularization is not yet available with a mass dimension, so the training
+config (``[trainparams]``) must set ``regularize = False``.
 
 Output
 ------
